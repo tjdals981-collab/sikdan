@@ -347,7 +347,7 @@ footer{text-align:center;font-size:11px;color:var(--ink-faint);padding:8px 0 4px
     <div class="menu-grid" id="favGrid"></div>
   </section>
 
-  <footer>🌿 우리집 식단표 · 기기에 자동 저장돼요 · v12.20c</footer>
+  <footer>🌿 우리집 식단표 · 기기에 자동 저장돼요 · <span id="appVer">v12.20d</span></footer>
 </main>
 
 <!-- 레시피 상세 모달 -->
@@ -2366,6 +2366,20 @@ renderWeek = function(){ _renderWeekBase(); decorateWeek(); updateShopCount(); }
 // ===== 시작 =====
 renderWeek();
 initCloud();
+
+// ===== 새 버전 자동 확인 =====
+// 브라우저가 예전 페이지를 기억하고 있을 때, 서버의 최신 버전과 비교해 다르면 한 번 새로고침
+(function checkNewVersion(){
+  if(location.protocol==='file:') return;
+  const cur = (document.getElementById('appVer')||{}).textContent;
+  fetch(location.href.split('#')[0], {cache:'reload'}).then(r=>r.ok?r.text():'').then(html=>{
+    const m = html.match(/id="appVer">([^<]+)</);
+    if(!m || !cur || m[1]===cur) return;
+    if(sessionStorage.getItem('verReload')===m[1]) return;   // 무한 새로고침 방지
+    sessionStorage.setItem('verReload', m[1]);
+    location.reload();
+  }).catch(()=>{});
+})();
 </script>
 </body>
 </html>

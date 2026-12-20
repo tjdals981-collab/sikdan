@@ -347,7 +347,7 @@ footer{text-align:center;font-size:11px;color:var(--ink-faint);padding:8px 0 4px
     <div class="menu-grid" id="favGrid"></div>
   </section>
 
-  <footer>🌿 우리집 식단표 · 기기에 자동 저장돼요 · <span id="appVer">v12.20d</span></footer>
+  <footer>🌿 우리집 식단표 · 기기에 자동 저장돼요 · <span id="appVer">v12.20e</span></footer>
 </main>
 
 <!-- 레시피 상세 모달 -->
@@ -2221,21 +2221,24 @@ document.getElementById('autoBody').addEventListener('click', e=>{
     clearWeek(weekOffset); closeAllModals(); renderWeek(); toast('🗑 이번 주를 비웠어요');
   }
 });
-// 다시 짜기 때 이번 주에 보여준 메뉴와 횟수 (새로 짜기 전까지 계속 기억)
+// 이번 주에 자동으로 보여준 메뉴와 횟수 (새로 짜기·다시 짜기 모두, 그 주 동안 계속 기억)
 function rerollSeen(){ const wk=weekKey(weekOffset); if(!state.rerollSeen || state.rerollSeen.wk!==wk) state.rerollSeen={wk, cnt:{}}; return state.rerollSeen.cnt; }
+function autoPlanRemember(){
+  const seen = rerollSeen();
+  const n = runAutoPlan(weekOffset, seen);
+  autoAddedIds(weekOffset).forEach(id=>seen[id]=(seen[id]||0)+1);   // 방금 보여준 메뉴 기억
+  saveState();
+  return n;
+}
 document.getElementById('autoRun').onclick=()=>{
-  delete state.rerollSeen;
-  const n = runAutoPlan(weekOffset);
+  const n = autoPlanRemember();
   closeAllModals(); renderWeek();
   toast(n ? `✨ ${n}끼를 채웠어요` : '채울 빈 칸이 없어요');
 };
 document.getElementById('undoBtn').onclick=()=>{ if(undoAuto()){ renderWeek(); toast('↩️ 되돌렸어요'); } };
 document.getElementById('rerollBtn').onclick=()=>{
-  const last = autoAddedIds(weekOffset);
   if(undoAuto()){
-    const seen = rerollSeen();
-    last.forEach(id=>seen[id]=(seen[id]||0)+1);
-    const n=runAutoPlan(weekOffset, seen); renderWeek(); toast(`🔄 새 메뉴로 다시 짰어요 (${n}끼)`);
+    const n=autoPlanRemember(); renderWeek(); toast(`🔄 새 메뉴로 다시 짰어요 (${n}끼)`);
   }
 };
 

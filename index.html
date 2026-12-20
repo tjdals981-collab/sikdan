@@ -347,7 +347,7 @@ footer{text-align:center;font-size:11px;color:var(--ink-faint);padding:8px 0 4px
     <div class="menu-grid" id="favGrid"></div>
   </section>
 
-  <footer>🌿 우리집 식단표 · 기기에 자동 저장돼요 · <span id="appVer">v12.20f</span></footer>
+  <footer>🌿 우리집 식단표 · 기기에 자동 저장돼요 · <span id="appVer">v12.20g</span></footer>
 </main>
 
 <!-- 레시피 상세 모달 -->
@@ -2251,12 +2251,13 @@ function pickRecipe(pool, ctx){
 // 되돌리기용으로 지금 상태를 저장
 function saveUndo(wkOffset){
   const wk = weekKey(wkOffset);
-  state.autoUndo = { wk, plan: JSON.parse(JSON.stringify(state.plan[wk]||{})), sides: weekSides(wkOffset).slice() };
+  state.autoUndo = { wk, plan: JSON.parse(JSON.stringify(state.plan[wk]||{})), sides: weekSides(wkOffset).slice(), mark: state.autoMark ? JSON.parse(JSON.stringify(state.autoMark)) : null };
 }
 function undoAuto(){
   const u = state.autoUndo; if(!u) return false;
   state.plan[u.wk] = u.plan;
   state.sides = state.sides || {}; state.sides[u.wk] = u.sides;
+  if(u.mark!==undefined) state.autoMark = u.mark;
   delete state.autoUndo;
   saveState(); return true;
 }
@@ -2274,20 +2275,15 @@ function pickSides(ctx, soft){
   return out;
 }
 
-// 자동으로 채운 메뉴 id (되돌리기 전 상태와 비교)
-function autoAddedIds(wkOffset){
-  const u = state.autoUndo; const wk = weekKey(wkOffset);
-  if(!u || u.wk!==wk) return [];
-  const before = new Set(Object.values(u.plan||{}).flatMap(d=>Object.values(d||{}).flat()).concat(u.sides||[]));
-  const now = Object.values(state.plan[wk]||{}).flatMap(d=>Object.values(d||{}).flat()).concat(weekSides(wkOffset));
-  return now.filter(id=>!before.has(id));
-}
-
-function runAutoPlan(wkOffset, seen){
+let lastPicked = [];   // 마지막으로 자동으로 고른 메뉴 id
+function runAutoPlan(wkOffset, seen, reroll){
   const opt = autoOpt();
+  if(reroll) opt.fillEmptyOnly = true;                    // 다시 짜기: 비워둔 자동 칸만 새로 채움
   const wk = weekKey(wkOffset);
-  saveUndo(wkOffset);
+  const prevUndo = state.autoUndo;
+  if(!reroll) saveUndo(wkOffset);
   const plan = opt.fillEmptyOnly ? JSON.parse(JSON.stringify(state.plan[wk] || {})) : {};
+  const picked = [], marks = {};
   const ctx = { used:new Set(), recent:recentIds(wkOffset), buy:new Set(), prevCuisine:null, quick:false, seen: seen||null };
   ctx.keyCount = {};
   const noteUsed = id=>{ ctx.used.add(id); const r=recipes.find(x=>x.id===id); if(r){ missKeys(r).forEach(k=>ctx.buy.add(k)); mainKeys(r).forEach(k=>ctx.keyCount[k]=(ctx.keyCount[k]||0)+1); } };
@@ -2311,6 +2307,7 @@ function runAutoPlan(wkOffset, seen){
       const main = pickRecipe(m.k==='b' ? lights : (big ? bigMains : mains), ctx);
       if(!main) return;
       plan[di][m.k] = [main.id]; noteUsed(main.id); added++;
+      picked.push(main.id); marks[di+'|'+m.k] = main.id;
       ctx.prevCuisine = main.cuisine;
     });
   }
@@ -2320,9 +2317,19 @@ function runAutoPlan(wkOffset, seen){
   if(opt.batchSides && sides.length < SIDE_COUNT){
     sides.forEach(noteUsed);
     const mainProt = new Set(Object.values(plan).flatMap(day=>Object.values(day||{}).flat()).map(id=>recipes.find(r=>r.id===id)).filter(Boolean).flatMap(mainKeys));
-    sides = sides.concat(pickSides(ctx, mainProt)).slice(0, SIDE_COUNT);
+    const newSides = pickSides(ctx, mainProt).slice(0, SIDE_COUNT - sides.length);
+    picked.push(...newSides);
+    sides = sides.concat(newSides);
   }
   state.sides[wk] = opt.batchSides ? sides : [];
+
+  // 자동으로 채운 칸 기억 (다시 짜기 때 이 칸들만 새로 뽑음)
+  if(!picked.length){ state.autoUndo = prevUndo; }        // 채운 게 없으면 되돌리기 기준을 덮어쓰지 않음
+  else {
+    const old = (opt.fillEmptyOnly && state.autoMark && state.autoMark.wk===wk) ? state.autoMark : {slots:{}, sides:[]};
+    state.autoMark = { wk, slots: Object.assign({}, old.slots, marks), sides: old.sides.concat(picked.filter(id=>sides.includes(id) && !Object.values(marks).includes(id))) };
+  }
+  lastPicked = picked;
 
   state.plan[wk] = plan;
   saveState();
@@ -2368,10 +2375,10 @@ document.getElementById('autoBody').addEventListener('click', e=>{
 });
 // 이번 주에 자동으로 보여준 메뉴와 횟수 (새로 짜기·다시 짜기 모두, 그 주 동안 계속 기억)
 function rerollSeen(){ const wk=weekKey(weekOffset); if(!state.rerollSeen || state.rerollSeen.wk!==wk) state.rerollSeen={wk, cnt:{}}; return state.rerollSeen.cnt; }
-function autoPlanRemember(){
+function autoPlanRemember(reroll){
   const seen = rerollSeen();
-  const n = runAutoPlan(weekOffset, seen);
-  autoAddedIds(weekOffset).forEach(id=>seen[id]=(seen[id]||0)+1);   // 방금 보여준 메뉴 기억
+  const n = runAutoPlan(weekOffset, seen, reroll);
+  lastPicked.forEach(id=>seen[id]=(seen[id]||0)+1);   // 방금 보여준 메뉴 기억
   saveState();
   return n;
 }
@@ -2381,10 +2388,37 @@ document.getElementById('autoRun').onclick=()=>{
   toast(n ? `✨ ${n}끼를 채웠어요` : '채울 빈 칸이 없어요');
 };
 document.getElementById('undoBtn').onclick=()=>{ if(undoAuto()){ renderWeek(); toast('↩️ 되돌렸어요'); } };
+// 이번 주 자동 칸 기록 (예전 버전에서 짠 식단은 되돌리기 기록과 비교해서 찾아냄)
+function currentAutoMark(){
+  const wk = weekKey(weekOffset);
+  if(state.autoMark && state.autoMark.wk===wk) return state.autoMark;
+  const u = state.autoUndo; if(!u || u.wk!==wk) return null;
+  const slots = {}; const plan = state.plan[wk]||{};
+  Object.keys(plan).forEach(di=>Object.keys(plan[di]||{}).forEach(mk=>{
+    const cur = plan[di][mk]||[]; const old = ((u.plan||{})[di]||{})[mk]||[];
+    if(cur.length===1 && JSON.stringify(cur)!==JSON.stringify(old)) slots[di+'|'+mk] = cur[0];
+  }));
+  const sides = weekSides(weekOffset).filter(id=>!(u.sides||[]).includes(id));
+  return { wk, slots, sides };
+}
+// 자동으로 채운 칸만 비우기 (직접 바꾼 칸은 그대로)
+function clearAutoSlots(){
+  const wk = weekKey(weekOffset); const m = currentAutoMark();
+  if(!m) return false;
+  saveUndo(weekOffset);
+  const plan = state.plan[wk] = state.plan[wk] || {};
+  Object.entries(m.slots).forEach(([k,id])=>{
+    const [di,mk] = k.split('|'); const cur = (plan[di]||{})[mk];
+    if(cur && cur.length===1 && cur[0]===id) delete plan[di][mk];
+  });
+  state.sides = state.sides || {};
+  state.sides[wk] = weekSides(weekOffset).filter(id=>!m.sides.includes(id));
+  state.autoMark = { wk, slots:{}, sides:[] };
+  return true;
+}
 document.getElementById('rerollBtn').onclick=()=>{
-  if(undoAuto()){
-    const n=autoPlanRemember(); renderWeek(); toast(`🔄 새 메뉴로 다시 짰어요 (${n}끼)`);
-  }
+  if(!clearAutoSlots()) return;
+  const n=autoPlanRemember(true); renderWeek(); toast(`🔄 새 메뉴로 다시 짰어요 (${n}끼)`);
 };
 
 // 밑반찬 카드 + 남은 음식 표시를 주간 화면에 덧그림
@@ -2421,7 +2455,8 @@ function decorateWeek(){
     });
   }
   document.getElementById('undoBtn').style.display = (state.autoUndo && state.autoUndo.wk===wk) ? '' : 'none';
-  document.getElementById('rerollBtn').style.display = (state.autoUndo && state.autoUndo.wk===wk) ? '' : 'none';
+  const am = currentAutoMark();
+  document.getElementById('rerollBtn').style.display = (am && (Object.keys(am.slots).length || am.sides.length)) ? '' : 'none';
 }
 document.getElementById('weekDays').addEventListener('click', e=>{
   const srm=e.target.closest('[data-srm]');

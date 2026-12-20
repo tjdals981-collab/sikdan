@@ -347,7 +347,7 @@ footer{text-align:center;font-size:11px;color:var(--ink-faint);padding:8px 0 4px
     <div class="menu-grid" id="favGrid"></div>
   </section>
 
-  <footer>🌿 우리집 식단표 · 기기에 자동 저장돼요 · v12.20b</footer>
+  <footer>🌿 우리집 식단표 · 기기에 자동 저장돼요 · v12.20c</footer>
 </main>
 
 <!-- 레시피 상세 모달 -->
@@ -2076,14 +2076,14 @@ function recentIds(wkOffset){
 }
 
 function pickRecipe(pool, ctx){
-  let best=null, bestScore=-1e9;
+  const scored = [];
   pool.forEach(r=>{
     if(ctx.used.has(r.id)) return;
     const m = matchRecipe(r);
     let sc = m.ratio*3;                                   // 냉장고 재료 활용
     if(state.fav.includes(r.id)) sc += 1.5;               // 즐겨찾기 우대
     if(ctx.recent.has(r.id)) sc -= 2;                     // 최근 2주 반복 줄이기
-    if(ctx.tries){ ctx.tries.forEach((t,i)=>{ if(t.includes(r.id)) sc -= (i===0 ? 4 : 2); }); } // 다시 짜기: 바로 전·그 전 결과는 피하기
+    if(ctx.seen && ctx.seen[r.id]) sc -= ctx.seen[r.id]*3;  // 다시 짜기: 이번 주에 이미 보여준 메뉴는 나온 횟수만큼 감점
     if(ctx.prevCuisine && r.cuisine===ctx.prevCuisine && r.cuisine!=='한식') sc -= 1.2; // 같은 나라 요리 연속 줄이기
     if(ctx.quick && r.time>40) sc -= 1.2;                 // 평일엔 빨리 되는 메뉴
     const mk = missKeys(r);
@@ -2091,10 +2091,16 @@ function pickRecipe(pool, ctx){
     sc += shared*0.4 - (mk.length-shared)*0.25;
     if(ctx.avoid){ const ov = mainKeys(r).filter(k=>ctx.avoid.has(k)).length; sc -= ov*3; }
     if(ctx.keyCount){ sc -= mainKeys(r).reduce((a,k)=>a+(ctx.keyCount[k]||0),0)*0.35; } // 한 주에 같은 재료만 반복되지 않게 // 같은 주재료 겹치면 감점
-    sc += Math.random()*1.2;                              // 매번 조금씩 다르게
-    if(sc>bestScore){ bestScore=sc; best=r; }
+    scored.push({r, sc});
   });
-  return best;
+  if(!scored.length) return null;
+  // 1등만 고르지 않고 상위 6개 중에서 점수 비례로 뽑기 (매번 다르게)
+  scored.sort((a,b)=>b.sc-a.sc);
+  const top = scored.slice(0, 6);
+  const w = top.map(x=>Math.exp((x.sc-top[0].sc)/1.2));
+  let t = Math.random()*w.reduce((a,b)=>a+b,0);
+  for(let i=0;i<top.length;i++){ t -= w[i]; if(t<=0) return top[i].r; }
+  return top[0].r;
 }
 
 // 되돌리기용으로 지금 상태를 저장
@@ -2132,12 +2138,12 @@ function autoAddedIds(wkOffset){
   return now.filter(id=>!before.has(id));
 }
 
-function runAutoPlan(wkOffset, tries){
+function runAutoPlan(wkOffset, seen){
   const opt = autoOpt();
   const wk = weekKey(wkOffset);
   saveUndo(wkOffset);
   const plan = opt.fillEmptyOnly ? JSON.parse(JSON.stringify(state.plan[wk] || {})) : {};
-  const ctx = { used:new Set(), recent:recentIds(wkOffset), buy:new Set(), prevCuisine:null, quick:false, tries: tries||[] };
+  const ctx = { used:new Set(), recent:recentIds(wkOffset), buy:new Set(), prevCuisine:null, quick:false, seen: seen||null };
   ctx.keyCount = {};
   const noteUsed = id=>{ ctx.used.add(id); const r=recipes.find(x=>x.id===id); if(r){ missKeys(r).forEach(k=>ctx.buy.add(k)); mainKeys(r).forEach(k=>ctx.keyCount[k]=(ctx.keyCount[k]||0)+1); } };
   Object.values(plan).forEach(day=>Object.values(day||{}).forEach(ids=>(ids||[]).forEach(noteUsed)));
@@ -2215,10 +2221,10 @@ document.getElementById('autoBody').addEventListener('click', e=>{
     clearWeek(weekOffset); closeAllModals(); renderWeek(); toast('🗑 이번 주를 비웠어요');
   }
 });
-let rerollTries = [];   // 다시 짜기 때 나왔던 결과 (최근 2번)
-let rerollWk = null;
+// 다시 짜기 때 이번 주에 보여준 메뉴와 횟수 (새로 짜기 전까지 계속 기억)
+function rerollSeen(){ const wk=weekKey(weekOffset); if(!state.rerollSeen || state.rerollSeen.wk!==wk) state.rerollSeen={wk, cnt:{}}; return state.rerollSeen.cnt; }
 document.getElementById('autoRun').onclick=()=>{
-  rerollTries = [];
+  delete state.rerollSeen;
   const n = runAutoPlan(weekOffset);
   closeAllModals(); renderWeek();
   toast(n ? `✨ ${n}끼를 채웠어요` : '채울 빈 칸이 없어요');
@@ -2227,9 +2233,9 @@ document.getElementById('undoBtn').onclick=()=>{ if(undoAuto()){ renderWeek(); t
 document.getElementById('rerollBtn').onclick=()=>{
   const last = autoAddedIds(weekOffset);
   if(undoAuto()){
-    if(rerollWk!==weekOffset){ rerollTries = []; rerollWk = weekOffset; }   // 다른 주로 넘어가면 새로 시작
-    rerollTries = [last].concat(rerollTries).slice(0, 2);
-    const n=runAutoPlan(weekOffset, rerollTries); renderWeek(); toast(`🔄 새 메뉴로 다시 짰어요 (${n}끼)`);
+    const seen = rerollSeen();
+    last.forEach(id=>seen[id]=(seen[id]||0)+1);
+    const n=runAutoPlan(weekOffset, seen); renderWeek(); toast(`🔄 새 메뉴로 다시 짰어요 (${n}끼)`);
   }
 };
 
